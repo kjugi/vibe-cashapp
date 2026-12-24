@@ -441,6 +441,22 @@ function materialize(today: string): number {
   return posted
 }
 
+function ensureWallet(name: string, currency: string): Wallet {
+  const existing = one<Wallet>(
+    'SELECT * FROM wallets WHERE name = ? COLLATE NOCASE AND currency = ? AND archived = 0',
+    [name, currency],
+  )
+  if (existing) return existing
+  const w: Wallet = { id: uuid(), name, currency, archived: 0, created_at: nowIso() }
+  run('INSERT INTO wallets (id, name, currency, archived, created_at) VALUES (?, ?, ?, 0, ?)', [
+    w.id,
+    w.name,
+    w.currency,
+    w.created_at,
+  ])
+  return w
+}
+
 function ensureCategory(name: string, kind: 'income' | 'expense'): Category {
   const existing = one<Category>(
     'SELECT * FROM categories WHERE name = ? COLLATE NOCASE AND kind = ?',
@@ -467,19 +483,19 @@ function ensureCategory(name: string, kind: 'income' | 'expense'): Category {
   return c
 }
 
-function spendeeSql() {
-  return {
-    all,
-    one,
-    run,
-    exec: (sql: string) => {
-      requireDb().exec(sql)
-    },
-  }
-}
-
 function importSpendee(rows: SpendeeRow[]): SpendeeImportResult {
-  return importSpendeeRows(spendeeSql(), rows)
+  return importSpendeeRows(
+    {
+      all,
+      one,
+      run,
+      exec: (sql: string) => {
+        requireDb().exec(sql)
+      },
+    },
+    rows,
+    { ensureWallet, ensureCategory, insertTxn },
+  )
 }
 
 function createWallet(input: NewWallet): Wallet {

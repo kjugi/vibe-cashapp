@@ -1,5 +1,5 @@
 import { planSpendeeImport, type PlannedSpendeeTxn, type SpendeeRow } from '../lib/spendee'
-import type { Category, Transaction, Wallet } from './types'
+import type { Category, NewTransaction, Transaction, Wallet } from './types'
 
 type BindValue = string | number | null | Uint8Array
 
@@ -16,6 +16,12 @@ export type SpendeeImportResult = {
   unpaired: number
   skippedDuplicates: number
   walletsCreated: { name: string; currency: string; sameNameOtherCurrency: boolean }[]
+}
+
+export type SpendeeImportHelpers = {
+  ensureWallet(name: string, currency: string): Wallet
+  ensureCategory(name: string, kind: 'income' | 'expense'): Category
+  insertTxn(input: NewTransaction, extra?: { unpaired?: boolean }): string
 }
 
 type ExistingTxn = Transaction & {
@@ -220,12 +226,45 @@ function isDuplicate(existing: ExistingTxn[], item: PlannedSpendeeTxn): { duplic
   return { duplicate: false, rows: 0 }
 }
 
-export function importSpendeeRows(db: SpendeeSql, rows: SpendeeRow[]): SpendeeImportResult {
+function hadSameNameOtherCurrency(db: SpendeeSql, name: string, currency: string): boolean {
+  const same = db.one<Wallet>('SELECT * FROM wallets WHERE name = ? COLLATE NOCASE AND archived = 0', [name])
+  return Boolean(same && same.currency !== currency)
+}
+
+export function importSpendeeRows(
+  db: SpendeeSql,
+  rows: SpendeeRow[],
+  helpers?: SpendeeImportHelpers,
+): SpendeeImportResult {
   const plan = planSpendeeImport(rows)
   const existing = loadExisting(db)
   const walletsCreated: SpendeeImportResult['walletsCreated'] = []
   let created = 0
   let skippedDuplicates = 0
+
+  const walletFor = (name: string, currency: string): Wallet => {
+    if (!helpers) return ensureWallet(db, name, currency, walletsCreated)
+    const before = db.one<Wallet>(
+      'SELECT * FROM wallets WHERE name = ? COLLATE NOCASE AND currency = ? AND archived = 0',
+      [name, currency],
+    )
+    const collision = !before && hadSameNameOtherCurrency(db, name, currency)
+    const wallet = helpers.ensureWallet(name, currency)
+    if (!before) walletsCreated.push({ name, currency, sameNameOtherCurrency: collision })
+    return wallet
+  }
+  const categoryFor = (name: string, kind: 'income' | 'expense'): Category =>
+    helpers ? helpers.ensureCategory(name, kind) : ensureCategory(db, name, kind)
+  const writeTxn = (
+    input: NewTransaction,
+    extra?: { unpaired?: boolean },
+  ): void => {
+    if (helpers) {
+      helpers.insertTxn(input, extra)
+      return
+    }
+    insertTxn(db, { ...input, unpaired: extra?.unpaired })
+  }
 
   db.exec('BEGIN')
   try {
@@ -236,9 +275,9 @@ export function importSpendeeRows(db: SpendeeSql, rows: SpendeeRow[]): SpendeeIm
         continue
       }
       if (item.kind === 'transfer') {
-        const from = ensureWallet(db, item.fromWallet, item.fromCurrency, walletsCreated)
-        const to = ensureWallet(db, item.toWallet, item.toCurrency, walletsCreated)
-        insertTxn(db, {
+        const from = walletFor(item.fromWallet, item.fromCurrency)
+        const to = walletFor(item.toWallet, item.toCurrency)
+        writeTxn({
           kind: 'transfer',
           date: item.date,
           amount: item.amount,
@@ -249,17 +288,19 @@ export function importSpendeeRows(db: SpendeeSql, rows: SpendeeRow[]): SpendeeIm
         created += 1
         continue
       }
-      const wallet = ensureWallet(db, item.wallet, item.currency, walletsCreated)
-      const cat = ensureCategory(db, item.category, item.kind)
-      insertTxn(db, {
-        kind: item.kind,
-        date: item.date,
-        amount: item.amount,
-        note: item.note,
-        wallet_id: wallet.id,
-        category_id: cat.id,
-        unpaired: item.unpaired,
-      })
+      const wallet = walletFor(item.wallet, item.currency)
+      const cat = categoryFor(item.category, item.kind)
+      writeTxn(
+        {
+          kind: item.kind,
+          date: item.date,
+          amount: item.amount,
+          note: item.note,
+          wallet_id: wallet.id,
+          category_id: cat.id,
+        },
+        { unpaired: item.unpaired },
+      )
       created += 1
     }
     db.exec('COMMIT')
