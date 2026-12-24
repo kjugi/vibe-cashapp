@@ -13,6 +13,7 @@ import type {
   ExpenseBreakdown,
 } from './types'
 import type { SpendeeRow } from '../lib/spendee'
+import type { SpendeeImportResult } from './spendee-import'
 import { handle } from './engine'
 
 export type DbApi = {
@@ -46,7 +47,7 @@ export type DbApi = {
   skipSchedule(id: string): Promise<void>
   pauseSchedule(id: string, paused: boolean): Promise<void>
   materialize(today: string): Promise<number>
-  importSpendee(rows: SpendeeRow[]): Promise<{ created: number; unpaired: number }>
+  importSpendee(rows: SpendeeRow[]): Promise<SpendeeImportResult>
 }
 
 export function createDbClient(): DbApi {
@@ -142,7 +143,7 @@ export function createDbClient(): DbApi {
       return (await handle({ op: 'materialize', today })) as number
     },
     async importSpendee(rows) {
-      return (await handle({ op: 'importSpendee', rows })) as { created: number; unpaired: number }
+      return (await handle({ op: 'importSpendee', rows })) as SpendeeImportResult
     },
   }
 }
