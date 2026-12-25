@@ -136,7 +136,18 @@ function insertTxn(
   )
 }
 
-function loadExisting(db: SpendeeSql): ExistingTxn[] {
+function loadExisting(db: SpendeeSql, planned: PlannedSpendeeTxn[]): ExistingTxn[] {
+  if (planned.length === 0) return []
+  const count = db.one<{ n: number }>('SELECT COUNT(*) AS n FROM transactions')?.n ?? 0
+  if (count === 0) return []
+
+  let minDate = planned[0].date
+  let maxDate = planned[0].date
+  for (const item of planned) {
+    if (item.date < minDate) minDate = item.date
+    if (item.date > maxDate) maxDate = item.date
+  }
+
   return db.all<ExistingTxn>(
     `SELECT t.*,
             w.name AS wallet_name, w.currency AS wallet_currency,
@@ -145,7 +156,9 @@ function loadExisting(db: SpendeeSql): ExistingTxn[] {
      FROM transactions t
      LEFT JOIN wallets w ON w.id = t.wallet_id
      LEFT JOIN wallets fw ON fw.id = t.from_wallet_id
-     LEFT JOIN wallets tw ON tw.id = t.to_wallet_id`,
+     LEFT JOIN wallets tw ON tw.id = t.to_wallet_id
+     WHERE t.date >= ? AND t.date <= ?`,
+    [minDate, maxDate],
   )
 }
 
@@ -237,7 +250,7 @@ export function importSpendeeRows(
   helpers?: SpendeeImportHelpers,
 ): SpendeeImportResult {
   const plan = planSpendeeImport(rows)
-  const existing = loadExisting(db)
+  const existing = loadExisting(db, plan.planned)
   const walletsCreated: SpendeeImportResult['walletsCreated'] = []
   let created = 0
   let skippedDuplicates = 0

@@ -325,4 +325,42 @@ describe('database import', () => {
     assert.equal(third.skippedDuplicates, 2)
     assert.equal(listTxns(sql).filter((t) => t.note === 'Coffee').length, 3)
   })
+
+  it('does not load ledger rows for duplicate checks when the ledger is empty', async () => {
+    const { sql } = await openMemoryDb()
+    const seen: string[] = []
+    const originalAll = sql.all.bind(sql)
+    sql.all = ((query: string, params?: (string | number | null)[]) => {
+      seen.push(query)
+      return originalAll(query, params)
+    }) as typeof sql.all
+
+    const parsed = parseSpendeeCsv(csv(['2019-08-01,Everyday,Expense,Food,-4.50,PLN,Coffee,,']))
+    const result = importSpendeeRows(sql, parsed.rows)
+    assert.equal(result.created, 1)
+    assert.equal(
+      seen.some((query) => query.includes('FROM transactions t')),
+      false,
+    )
+  })
+
+  it('limits the duplicate lookup to the dates in the current import', async () => {
+    const { sql } = await openMemoryDb()
+    importSpendeeRows(sql, parseSpendeeCsv(csv(['2018-01-01,Everyday,Expense,Food,-9.00,PLN,Old,,'])).rows)
+
+    const seen: { query: string; params: (string | number | null)[] }[] = []
+    const originalAll = sql.all.bind(sql)
+    sql.all = ((query: string, params: (string | number | null)[] = []) => {
+      seen.push({ query, params })
+      return originalAll(query, params)
+    }) as typeof sql.all
+
+    const parsed = parseSpendeeCsv(csv(['2019-08-02,Everyday,Expense,Food,-4.50,PLN,Coffee,,']))
+    importSpendeeRows(sql, parsed.rows)
+    const lookup = seen.find((entry) => entry.query.includes('FROM transactions t'))
+    assert.ok(lookup)
+    assert.match(lookup.query, /t\.date >= \? AND t\.date <= \?/)
+    assert.deepEqual(lookup.params, ['2019-08-02', '2019-08-02'])
+    assert.equal(listTxns(sql).length, 2)
+  })
 })
