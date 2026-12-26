@@ -13,6 +13,7 @@ import type {
   Wallet,
 } from './types'
 import type { SpendeeRow } from '../lib/spendee'
+import { importSpendeeRows, type SpendeeImportResult } from './spendee-import'
 import { addDaysISO, addMonthsISO, addYearsISO, periodContaining } from '../lib/period'
 
 const DB_FILE = 'cashbook.sqlite'
@@ -441,7 +442,10 @@ function materialize(today: string): number {
 }
 
 function ensureWallet(name: string, currency: string): Wallet {
-  const existing = one<Wallet>('SELECT * FROM wallets WHERE name = ? COLLATE NOCASE AND archived = 0', [name])
+  const existing = one<Wallet>(
+    'SELECT * FROM wallets WHERE name = ? COLLATE NOCASE AND currency = ? AND archived = 0',
+    [name, currency],
+  )
   if (existing) return existing
   const w: Wallet = { id: uuid(), name, currency, archived: 0, created_at: nowIso() }
   run('INSERT INTO wallets (id, name, currency, archived, created_at) VALUES (?, ?, ?, 0, ?)', [
@@ -479,131 +483,19 @@ function ensureCategory(name: string, kind: 'income' | 'expense'): Category {
   return c
 }
 
-function importSpendee(rows: SpendeeRow[]): { created: number; unpaired: number } {
-  type Transferish = SpendeeRow & { used?: boolean }
-  const outgoing: Transferish[] = []
-  const incoming: Transferish[] = []
-  const normal: SpendeeRow[] = []
-  for (const row of rows) {
-    if (!row.wallet) continue
-    if (row.type === 'Outgoing Transfer') outgoing.push(row)
-    else if (row.type === 'Incoming Transfer') incoming.push(row)
-    else normal.push(row)
-  }
-
-  let created = 0
-  let unpaired = 0
-  requireDb().exec('BEGIN')
-  try {
-    for (const row of normal) {
-      const kind = row.type === 'Income' ? 'income' : 'expense'
-      const wallet = ensureWallet(row.wallet, row.currency)
-      const catName = row.category || (kind === 'income' ? 'Other income' : 'Other')
-      const cat = ensureCategory(catName, kind)
-      insertTxn({
-        kind,
-        date: row.date,
-        amount: row.amount,
-        note: row.note,
-        wallet_id: wallet.id,
-        category_id: cat.id,
-      })
-      created += 1
-    }
-
-    for (const out of outgoing) {
-      if (out.used) continue
-      const match = incoming.find(
-        (inn) =>
-          !inn.used && inn.date === out.date && inn.amount === out.amount && inn.wallet !== out.wallet,
-      )
-      if (match) {
-        out.used = true
-        match.used = true
-        const from = ensureWallet(out.wallet, out.currency)
-        const to = ensureWallet(match.wallet, match.currency)
-        if (from.currency !== to.currency) {
-          // Same-currency rule: import as two unpaired legs instead of a lying transfer.
-          const exp = ensureCategory(out.category || 'Other', 'expense')
-          const inc = ensureCategory(match.category || 'Other income', 'income')
-          insertTxn(
-            {
-              kind: 'expense',
-              date: out.date,
-              amount: out.amount,
-              note: out.note || `Transfer to ${match.wallet}`,
-              wallet_id: from.id,
-              category_id: exp.id,
-            },
-            { unpaired: true },
-          )
-          insertTxn(
-            {
-              kind: 'income',
-              date: match.date,
-              amount: match.amount,
-              note: match.note || `Transfer from ${out.wallet}`,
-              wallet_id: to.id,
-              category_id: inc.id,
-            },
-            { unpaired: true },
-          )
-          created += 2
-          unpaired += 2
-          continue
-        }
-        insertTxn({
-          kind: 'transfer',
-          date: out.date,
-          amount: out.amount,
-          note: out.note || match.note,
-          from_wallet_id: from.id,
-          to_wallet_id: to.id,
-        })
-        created += 1
-      }
-    }
-
-    for (const out of outgoing.filter((r) => !r.used)) {
-      const wallet = ensureWallet(out.wallet, out.currency)
-      const cat = ensureCategory(out.category || 'Other', 'expense')
-      insertTxn(
-        {
-          kind: 'expense',
-          date: out.date,
-          amount: out.amount,
-          note: out.note || 'Unpaired Spendee transfer',
-          wallet_id: wallet.id,
-          category_id: cat.id,
-        },
-        { unpaired: true },
-      )
-      created += 1
-      unpaired += 1
-    }
-    for (const inn of incoming.filter((r) => !r.used)) {
-      const wallet = ensureWallet(inn.wallet, inn.currency)
-      const cat = ensureCategory(inn.category || 'Other income', 'income')
-      insertTxn(
-        {
-          kind: 'income',
-          date: inn.date,
-          amount: inn.amount,
-          note: inn.note || 'Unpaired Spendee transfer',
-          wallet_id: wallet.id,
-          category_id: cat.id,
-        },
-        { unpaired: true },
-      )
-      created += 1
-      unpaired += 1
-    }
-    requireDb().exec('COMMIT')
-  } catch (err) {
-    requireDb().exec('ROLLBACK')
-    throw err
-  }
-  return { created, unpaired }
+function importSpendee(rows: SpendeeRow[]): SpendeeImportResult {
+  return importSpendeeRows(
+    {
+      all,
+      one,
+      run,
+      exec: (sql: string) => {
+        requireDb().exec(sql)
+      },
+    },
+    rows,
+    { ensureWallet, ensureCategory, insertTxn },
+  )
 }
 
 function createWallet(input: NewWallet): Wallet {

@@ -3,7 +3,7 @@ import { useDb } from '../state/DbContext'
 import { useCloudBackup } from '../state/useCloudBackup'
 import { BlockingProgress } from '../components/BlockingProgress'
 import { go } from '../lib/route'
-import { parseSpendeeCsv } from '../lib/spendee'
+import { parseSpendeeFiles, type SpendeeIssue } from '../lib/spendee'
 import { applyPwaUpdate, checkForPwaUpdate, getNeedRefresh, subscribeNeedRefresh } from '../lib/pwa'
 import {
   chooseBackupFolder,
@@ -103,6 +103,7 @@ export function SettingsScreen() {
   const [folderBusy, setFolderBusy] = useState(false)
   const [folder, setFolder] = useState<FolderBackupStatus>({ supported: false })
   const [action, setAction] = useState<CloudAction | null>(null)
+  const [spendeeBusy, setSpendeeBusy] = useState(false)
   const actionRef = useRef<CloudAction | null>(null)
 
   useEffect(() => {
@@ -342,16 +343,66 @@ export function SettingsScreen() {
     })
   }
 
-  async function onSpendee(file: File) {
+  function formatSpendeeSummary(
+    files: number,
+    created: number,
+    paired: number,
+    unpaired: number,
+    skippedDuplicates: number,
+    skippedZero: number,
+    skippedInvalid: number,
+    issues: SpendeeIssue[],
+    walletNotes: string[],
+  ): string {
+    const parts = [
+      `Imported ${created} ${created === 1 ? 'entry' : 'entries'} from ${files} ${files === 1 ? 'file' : 'files'}.`,
+      `Transfers in these files: ${paired} paired, ${unpaired} unpaired.`,
+      `Skipped duplicates: ${skippedDuplicates}. Skipped 0.00 rows: ${skippedZero}. Skipped invalid rows: ${skippedInvalid}.`,
+    ]
+    if (walletNotes.length > 0) parts.push(walletNotes.join(' '))
+    if (issues.length > 0) {
+      const shown = issues.slice(0, 5).map((issue) => `${issue.file}:${issue.line} ${issue.reason}`)
+      const extra = issues.length > 5 ? ` (+${issues.length - 5} more)` : ''
+      parts.push(`Invalid rows: ${shown.join('; ')}${extra}`)
+    }
+    return parts.join(' ')
+  }
+
+  async function onSpendee(fileList: FileList) {
+    const files = [...fileList]
+    if (files.length === 0) return
+    setSpendeeBusy(true)
+    setError(null)
+    setMessage(null)
     try {
-      const text = await file.text()
-      const rows = parseSpendeeCsv(text)
-      const result = await api.importSpendee(rows)
+      const payloads = await Promise.all(files.map(async (file) => ({ name: file.name, text: await file.text() })))
+      const parsed = parseSpendeeFiles(payloads)
+      if (parsed.rows.length === 0) {
+        const detail = parsed.issues[0]?.reason ?? 'No Spendee rows found.'
+        throw new Error(detail)
+      }
+      const result = await api.importSpendee(parsed.rows)
       await refresh()
-      setMessage(`Imported ${result.created} rows (${result.unpaired} unpaired transfers).`)
-      go('/')
+      const walletNotes = result.walletsCreated
+        .filter((w) => w.sameNameOtherCurrency)
+        .map((w) => `Created wallet ${w.name} (${w.currency}) because that name already exists in another currency.`)
+      setMessage(
+        formatSpendeeSummary(
+          files.length,
+          result.created,
+          result.pairedTransfers,
+          result.unpaired,
+          result.skippedDuplicates,
+          parsed.skippedZero,
+          parsed.skippedInvalid,
+          parsed.issues,
+          walletNotes,
+        ),
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSpendeeBusy(false)
     }
   }
 
@@ -548,17 +599,23 @@ export function SettingsScreen() {
           />
         </label>
         <label className="field">
-          <span>Import Spendee CSV (one full export)</span>
+          <span>Import Spendee CSV (one or more wallet files)</span>
           <input
             type="file"
             accept=".csv,text/csv"
+            multiple
+            disabled={spendeeBusy}
             onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) void onSpendee(file)
+              const list = e.target.files
+              if (list && list.length > 0) void onSpendee(list)
               e.target.value = ''
             }}
           />
         </label>
+        <p className="muted" style={{ margin: 0 }}>
+          Spendee emails one CSV per wallet. Select every file from that export so transfers can pair across
+          wallets. Re-importing the same files skips rows that are already in this ledger.
+        </p>
       </div>
     </div>
     {progress && <BlockingProgress title={progress.title} detail={progress.detail} />}
