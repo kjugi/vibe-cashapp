@@ -80,6 +80,13 @@ export type ExpenseBreakdown = {
   slices: PieSlice[]
 }
 
+export type WalletOpening = {
+  amount: number
+  date: string | null
+  runningBalance: number
+  suggestedDate: string
+}
+
 export type NewWallet = {
   name: string
   currency: string

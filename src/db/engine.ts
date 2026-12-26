@@ -14,7 +14,10 @@ import type {
 } from './types'
 import type { SpendeeRow } from '../lib/spendee'
 import { importSpendeeRows, type SpendeeImportResult } from './spendee-import'
-import { addDaysISO, addMonthsISO, addYearsISO, periodContaining } from '../lib/period'
+import { getWalletOpening, reconcileWallet, setOpeningBalance } from './opening'
+import { expensesByCategory, walletMonth } from './reports'
+import type { LedgerSql } from './sql'
+import { addDaysISO, addMonthsISO, addYearsISO } from '../lib/period'
 
 const DB_FILE = 'cashbook.sqlite'
 const SQLITE_HEADER = 'SQLite format 3'
@@ -225,13 +228,8 @@ function insertTxn(input: NewTransaction, extra?: { schedule_id?: string; unpair
   return id
 }
 
-function effectSql(): string {
-  return `COALESCE(SUM(CASE
-    WHEN kind = 'income' AND wallet_id = $w THEN amount
-    WHEN kind = 'expense' AND wallet_id = $w THEN -amount
-    WHEN kind = 'transfer' AND from_wallet_id = $w THEN -amount
-    WHEN kind = 'transfer' AND to_wallet_id = $w THEN amount
-    ELSE 0 END), 0)`
+function ledgerSql(): LedgerSql {
+  return { all, one, run }
 }
 
 function listWallets(): Wallet[] {
@@ -290,114 +288,6 @@ function snapshot() {
     backupInterval: parseBackupInterval(meta('backup_interval')),
     persistGranted,
   }
-}
-
-function walletMonth(walletId: string, start: string, end: string, today: string) {
-  const wallet = walletById(walletId)
-  const running = sumEffect(walletId)
-  const cashFlow = sumEffect(walletId, start, end)
-  const transactions = all<Transaction>(
-    `SELECT * FROM transactions
-     WHERE date >= ? AND date <= ?
-       AND (
-         (kind IN ('income', 'expense') AND wallet_id = ?)
-         OR (kind = 'transfer' AND (from_wallet_id = ? OR to_wallet_id = ?))
-       )
-     ORDER BY date DESC, created_at DESC`,
-    [start, end, walletId, walletId, walletId],
-  )
-  const expenseSlices = all<{ category_id: string; amount: number }>(
-    `SELECT category_id, SUM(amount) AS amount FROM transactions
-     WHERE kind = 'expense' AND wallet_id = ? AND date >= ? AND date <= ?
-     GROUP BY category_id`,
-    [walletId, start, end],
-  )
-  const cats = new Map(listCategories().map((c) => [c.id, c.name]))
-  const pie = expenseSlices
-    .filter((s) => s.amount > 0)
-    .map((s) => ({
-      key: s.category_id,
-      label: cats.get(s.category_id) ?? 'Unknown',
-      amount: s.amount,
-    }))
-  const transferOut =
-    one<{ n: number }>(
-      `SELECT COALESCE(SUM(amount), 0) AS n FROM transactions
-       WHERE kind = 'transfer' AND from_wallet_id = ? AND date >= ? AND date <= ?`,
-      [walletId, start, end],
-    )?.n ?? 0
-  if (transferOut > 0) pie.push({ key: 'transfer', label: 'Transfer', amount: transferOut })
-  pie.sort((a, b) => b.amount - a.amount)
-
-  const budgets = all<Omit<Budget, 'category_ids'>>(
-    'SELECT * FROM budgets WHERE wallet_id = ? AND archived = 0 ORDER BY name COLLATE NOCASE',
-    [walletId],
-  ).map((row) => {
-    const budget = loadBudget(row)
-    const period = periodContaining(today, budget.roll_day)
-    const spent =
-      budget.category_ids.length === 0
-        ? 0
-        : (one<{ n: number }>(
-            `SELECT COALESCE(SUM(amount), 0) AS n FROM transactions
-             WHERE kind = 'expense' AND wallet_id = ? AND date >= ? AND date <= ?
-               AND category_id IN (${budget.category_ids.map(() => '?').join(',')})`,
-            [walletId, period.start, period.end, ...budget.category_ids],
-          )?.n ?? 0)
-    return { ...budget, spent, periodStart: period.start, periodEnd: period.end }
-  })
-
-  return { wallet, runningBalance: running, cashFlow, pie, transactions, budgets }
-}
-
-function expensesByCategory(start: string, end: string) {
-  const cats = new Map(listCategories().map((c) => [c.id, c.name]))
-  const groups = new Map<string, { currency: string; total: number; slices: { key: string; label: string; amount: number }[] }>()
-  for (const w of listWallets()) {
-    if (!groups.has(w.currency)) groups.set(w.currency, { currency: w.currency, total: 0, slices: [] })
-  }
-  const rows = all<{ currency: string; category_id: string | null; amount: number }>(
-    `SELECT w.currency AS currency, t.category_id AS category_id, SUM(t.amount) AS amount
-     FROM transactions t
-     JOIN wallets w ON w.id = t.wallet_id
-     WHERE t.kind = 'expense' AND w.archived = 0 AND t.date >= ? AND t.date <= ?
-     GROUP BY w.currency, t.category_id`,
-    [start, end],
-  )
-  for (const row of rows) {
-    if (row.amount <= 0) continue
-    let group = groups.get(row.currency)
-    if (!group) {
-      group = { currency: row.currency, total: 0, slices: [] }
-      groups.set(row.currency, group)
-    }
-    group.total += row.amount
-    group.slices.push({
-      key: row.category_id ?? 'unknown',
-      label: cats.get(row.category_id ?? '') ?? 'Unknown',
-      amount: row.amount,
-    })
-  }
-  for (const group of groups.values()) {
-    group.slices.sort((a, b) => b.amount - a.amount)
-  }
-  return [...groups.values()].sort((a, b) => a.currency.localeCompare(b.currency))
-}
-
-function sumEffect(walletId: string, start?: string, end?: string): number {
-  let sql = `SELECT ${effectSql()} AS n FROM transactions`
-  const params: Record<string, BindValue> = { $w: walletId }
-  if (start && end) {
-    sql += ' WHERE date >= $s AND date <= $e'
-    params.$s = start
-    params.$e = end
-  }
-  const stmt = requireDb().prepare(sql)
-  stmt.bind(params)
-  let n = 0
-  if (stmt.step()) n = Number(stmt.getAsObject().n ?? 0)
-  stmt.free()
-  return n
 }
 
 function nextScheduleDate(s: Schedule): string {
@@ -600,10 +490,22 @@ async function handle(req: DbOp): Promise<unknown> {
       await persist()
       return
     }
+    case 'walletOpening':
+      return getWalletOpening(ledgerSql(), req.walletId, req.today)
+    case 'setOpeningBalance': {
+      const opening = setOpeningBalance(ledgerSql(), req.walletId, req.amount, req.date, req.today)
+      await persist()
+      return opening
+    }
+    case 'reconcileWallet': {
+      const opening = reconcileWallet(ledgerSql(), req.walletId, req.targetBalance, req.today, req.date)
+      await persist()
+      return opening
+    }
     case 'walletMonth':
-      return walletMonth(req.walletId, req.start, req.end, req.today)
+      return walletMonth(ledgerSql(), req.walletId, req.start, req.end, req.today)
     case 'expensesByCategory':
-      return expensesByCategory(req.start, req.end)
+      return expensesByCategory(ledgerSql(), req.start, req.end)
     case 'getTransaction':
       return txnById(req.txnId)
     case 'createTransaction': {

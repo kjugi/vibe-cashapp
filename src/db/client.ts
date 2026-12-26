@@ -10,6 +10,7 @@ import type {
   Transaction,
   Wallet,
   WalletMonth,
+  WalletOpening,
   ExpenseBreakdown,
 } from './types'
 import type { SpendeeRow } from '../lib/spendee'
@@ -27,6 +28,9 @@ export type DbApi = {
   createWallet(input: NewWallet): Promise<Wallet>
   updateWallet(id: string, name: string, currency: string): Promise<void>
   archiveWallet(id: string): Promise<void>
+  walletOpening(walletId: string, today: string): Promise<WalletOpening>
+  setOpeningBalance(walletId: string, amount: number, date: string, today: string): Promise<WalletOpening>
+  reconcileWallet(walletId: string, targetBalance: number, today: string, date?: string): Promise<WalletOpening>
   walletMonth(walletId: string, start: string, end: string, today: string): Promise<WalletMonth>
   expensesByCategory(start: string, end: string): Promise<ExpenseBreakdown[]>
   getTransaction(id: string): Promise<Transaction>
@@ -81,6 +85,15 @@ export function createDbClient(): DbApi {
     },
     async archiveWallet(idWallet) {
       await handle({ op: 'archiveWallet', idWallet })
+    },
+    async walletOpening(walletId, today) {
+      return (await handle({ op: 'walletOpening', walletId, today })) as WalletOpening
+    },
+    async setOpeningBalance(walletId, amount, date, today) {
+      return (await handle({ op: 'setOpeningBalance', walletId, amount, date, today })) as WalletOpening
+    },
+    async reconcileWallet(walletId, targetBalance, today, date) {
+      return (await handle({ op: 'reconcileWallet', walletId, targetBalance, today, date })) as WalletOpening
     },
     async walletMonth(walletId, start, end, today) {
       return (await handle({ op: 'walletMonth', walletId, start, end, today })) as WalletMonth
