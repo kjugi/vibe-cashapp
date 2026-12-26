@@ -175,6 +175,7 @@ function takeMatch(existing: ExistingTxn[], pred: (txn: ExistingTxn) => boolean)
 
 /**
  * Occurrence-aware duplicate check used only during Spendee import.
+ * It is ready for importing the same Spendee export more than once.
  *
  * Compares a planned row with transactions already in the ledger, including
  * handwritten rows. Matching uses the Spendee transaction `date`, not `created_at`.
@@ -267,7 +268,8 @@ function hadSameNameOtherCurrency(db: SpendeeSql, name: string, currency: string
 /**
  * Insert planned Spendee rows in one transaction.
  * Before each insert, skip a row when `isDuplicate` finds an unused matching
- * ledger row from an earlier import or an overlapping export.
+ * ledger row from an earlier import or an overlapping export. This covers
+ * importing the same Spendee export multiple times.
  */
 export function importSpendeeRows(
   db: SpendeeSql,
