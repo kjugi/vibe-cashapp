@@ -136,6 +136,11 @@ function insertTxn(
   )
 }
 
+/**
+ * Load ledger rows that could match this import.
+ * Skips the query when the ledger is empty. Otherwise reads only transactions
+ * whose `date` falls between the earliest and latest dates in the planned import.
+ */
 function loadExisting(db: SpendeeSql, planned: PlannedSpendeeTxn[]): ExistingTxn[] {
   if (planned.length === 0) return []
   const count = db.one<{ n: number }>('SELECT COUNT(*) AS n FROM transactions')?.n ?? 0
@@ -168,6 +173,21 @@ function takeMatch(existing: ExistingTxn[], pred: (txn: ExistingTxn) => boolean)
   return found
 }
 
+/**
+ * Occurrence-aware duplicate check used only during Spendee import.
+ *
+ * Compares a planned row with transactions already in the ledger, including
+ * handwritten rows. Matching uses the Spendee transaction `date`, not `created_at`.
+ * A matched existing row is marked used, so two identical coffees already stored
+ * consume two incoming copies and a third identical coffee in the same file still
+ * inserts. Rows inserted by the current import are not added back to `existing`,
+ * so two identical coffees in one fresh export both import.
+ *
+ * Income/expense key: kind, date, wallet name, currency, amount, note, unpaired flag.
+ * Transfer key: date, from/to wallet name and currency, amount, note.
+ * A paired transfer also matches an earlier unpaired outgoing/incoming pair, and
+ * an unpaired leg matches an existing transfer on that wallet, date, and amount.
+ */
 function isDuplicate(existing: ExistingTxn[], item: PlannedSpendeeTxn): { duplicate: boolean; rows: number } {
   if (item.kind === 'transfer') {
     const transfer = takeMatch(
@@ -244,6 +264,11 @@ function hadSameNameOtherCurrency(db: SpendeeSql, name: string, currency: string
   return Boolean(same && same.currency !== currency)
 }
 
+/**
+ * Insert planned Spendee rows in one transaction.
+ * Before each insert, skip a row when `isDuplicate` finds an unused matching
+ * ledger row from an earlier import or an overlapping export.
+ */
 export function importSpendeeRows(
   db: SpendeeSql,
   rows: SpendeeRow[],
