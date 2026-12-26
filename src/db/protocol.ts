@@ -18,6 +18,9 @@ export type DbOp =
   | { op: 'createWallet'; input: NewWallet }
   | { op: 'updateWallet'; idWallet: string; name: string; currency: string }
   | { op: 'archiveWallet'; idWallet: string }
+  | { op: 'walletOpening'; walletId: string; today: string }
+  | { op: 'setOpeningBalance'; walletId: string; amount: number; date: string; today: string }
+  | { op: 'reconcileWallet'; walletId: string; targetBalance: number; today: string; date?: string }
   | { op: 'walletMonth'; walletId: string; start: string; end: string; today: string }
   | { op: 'expensesByCategory'; start: string; end: string }
   | { op: 'getTransaction'; txnId: string }
