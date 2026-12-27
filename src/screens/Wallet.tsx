@@ -36,7 +36,7 @@ export function WalletScreen({ id, editing }: { id: string; editing?: boolean })
     return () => {
       cancelled = true
     }
-  }, [api, id, period.start, period.end])
+  }, [api, id, period.start, period.end, editing])
 
   if (editing) return <WalletForm id={id} />
 
@@ -70,6 +70,14 @@ export function WalletScreen({ id, editing }: { id: string; editing?: boolean })
               <div>
                 <div className="label">Running balance</div>
                 <div className="amount">{formatAmount(data.runningBalance, wallet.currency, locale)}</div>
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ padding: '4px 0', marginTop: 4 }}
+                  onClick={() => go(`/wallets/${id}/edit`)}
+                >
+                  Reconcile
+                </button>
               </div>
               <div>
                 <div className="label">{wallet.currency}</div>
