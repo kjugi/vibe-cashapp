@@ -13,7 +13,7 @@ const MONTH_END = '2026-12-31'
 
 function wrapSql(db: Database): LedgerSql {
   return {
-    all<T>(sql: string, params: (string | number | null)[] = []) {
+    all<T>(sql: string, params: (string | number | null)[] | Record<string, string | number | null> = []) {
       const stmt = db.prepare(sql)
       stmt.bind(params)
       const rows: T[] = []
@@ -21,10 +21,10 @@ function wrapSql(db: Database): LedgerSql {
       stmt.free()
       return rows
     },
-    one<T>(sql: string, params: (string | number | null)[] = []) {
+    one<T>(sql: string, params: (string | number | null)[] | Record<string, string | number | null> = []) {
       return this.all<T>(sql, params)[0]
     },
-    run(sql: string, params: (string | number | null)[] = []) {
+    run(sql: string, params: (string | number | null)[] | Record<string, string | number | null> = []) {
       db.run(sql, params)
     },
   }

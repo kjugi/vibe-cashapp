@@ -16,7 +16,7 @@ import type { SpendeeRow } from '../lib/spendee'
 import { importSpendeeRows, type SpendeeImportResult } from './spendee-import'
 import { getWalletOpening, reconcileWallet, setOpeningBalance } from './opening'
 import { expensesByCategory, walletMonth } from './reports'
-import type { LedgerSql } from './sql'
+import type { LedgerSql, SqlParams } from './sql'
 import { addDaysISO, addMonthsISO, addYearsISO } from '../lib/period'
 
 const DB_FILE = 'cashbook.sqlite'
@@ -40,7 +40,7 @@ function requireDb(): Database {
   return db
 }
 
-function all<T>(sql: string, params: BindValue[] = []): T[] {
+function all<T>(sql: string, params: SqlParams = []): T[] {
   const stmt = requireDb().prepare(sql)
   stmt.bind(params)
   const rows: T[] = []
@@ -51,11 +51,11 @@ function all<T>(sql: string, params: BindValue[] = []): T[] {
   return rows
 }
 
-function one<T>(sql: string, params: BindValue[] = []): T | undefined {
+function one<T>(sql: string, params: SqlParams = []): T | undefined {
   return all<T>(sql, params)[0]
 }
 
-function run(sql: string, params: BindValue[] = []): void {
+function run(sql: string, params: SqlParams = []): void {
   requireDb().run(sql, params)
 }
 
@@ -69,8 +69,6 @@ function setMeta(key: string, value: string): void {
     value,
   ])
 }
-
-type BindValue = string | number | null | Uint8Array
 
 async function requestPersist(): Promise<boolean> {
   try {

@@ -70,13 +70,13 @@ function runningBalance(sql: LedgerSql, walletId: string): number {
   return (
     sql.one<{ n: number }>(
       `SELECT COALESCE(SUM(CASE
-         WHEN kind = 'income' AND wallet_id = ? THEN amount
-         WHEN kind = 'expense' AND wallet_id = ? THEN -amount
-         WHEN kind = 'transfer' AND from_wallet_id = ? THEN -amount
-         WHEN kind = 'transfer' AND to_wallet_id = ? THEN amount
+         WHEN kind = 'income' AND wallet_id = $w THEN amount
+         WHEN kind = 'expense' AND wallet_id = $w THEN -amount
+         WHEN kind = 'transfer' AND from_wallet_id = $w THEN -amount
+         WHEN kind = 'transfer' AND to_wallet_id = $w THEN amount
          ELSE 0 END), 0) AS n
        FROM transactions`,
-      [walletId, walletId, walletId, walletId],
+      { $w: walletId },
     )?.n ?? 0
   )
 }

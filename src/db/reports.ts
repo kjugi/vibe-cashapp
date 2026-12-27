@@ -28,10 +28,10 @@ function loadBudget(sql: LedgerSql, row: Omit<Budget, 'category_ids'>): Budget {
 
 function effectSql(): string {
   return `COALESCE(SUM(CASE
-    WHEN kind = 'income' AND wallet_id = ? THEN amount
-    WHEN kind = 'expense' AND wallet_id = ? THEN -amount
-    WHEN kind = 'transfer' AND from_wallet_id = ? THEN -amount
-    WHEN kind = 'transfer' AND to_wallet_id = ? THEN amount
+    WHEN kind = 'income' AND wallet_id = $w THEN amount
+    WHEN kind = 'expense' AND wallet_id = $w THEN -amount
+    WHEN kind = 'transfer' AND from_wallet_id = $w THEN -amount
+    WHEN kind = 'transfer' AND to_wallet_id = $w THEN amount
     ELSE 0 END), 0)`
 }
 
@@ -43,11 +43,12 @@ export function sumEffect(
   excludeOpening = false,
 ): number {
   let query = `SELECT ${effectSql()} AS n FROM transactions`
-  const params: (string | number)[] = [walletId, walletId, walletId, walletId]
+  const params: Record<string, string> = { $w: walletId }
   const where: string[] = []
   if (start && end) {
-    where.push('date >= ? AND date <= ?')
-    params.push(start, end)
+    where.push('date >= $s AND date <= $e')
+    params.$s = start
+    params.$e = end
   }
   if (excludeOpening) where.push('is_opening = 0')
   if (where.length > 0) query += ` WHERE ${where.join(' AND ')}`
